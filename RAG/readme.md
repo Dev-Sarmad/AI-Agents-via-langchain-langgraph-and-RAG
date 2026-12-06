@@ -31,3 +31,23 @@ When the users query their query is converted into the chunks and then embedding
 There are multiple chunking methods
 fixed size, hierarchieal, sementic chunking
 
+# Building the RAG Step by Step
+
+## Dependencies
+First setup nodejs pproject with dependencies like pdf-parse, express, @langchain/core, @langchain/groq, dotenv
+
+I am using a langchain with a groq you can use based on your choice.
+
+In this tutorial I will be using a pdf which will be used as a knowledgebase inside the vector db. 
+
+## Process
+By following the How rag works we have to first we have to extract the text from the pdf and then  convert the pdf text into chunks. We have to convert these chunks into the embeddings via embedding api which the llm can understand and then after that we have to store that embedding into vector db.
+
+### Text extraction
+First extract the text from the pdf. For that we have to read the pdf first via node:fs readFileSync which return a buffer (a raw binary data) which is then parse by the pdf-parse and convert into a text using the getText() of pdf-parse.
+
+### Chunking 
+The text is converted into chunks via @langchain/textsplitters's recusrsive character text splitter which takes the object have properties like the chunksize and chunkOverlap. The chunk overlap is basically how much the data of the first chunk is reflected to another chunk. 
+
+### Embeddings 
+The next pahse after the chunking is to convvert the chunks into the vector embeddings or numbers. These llms do not undertstand the text they operate on numbers under the hood which are called the embeddings (fixed-length lists of numbers) these numbers values llm associate a certain meaning let say if we say dog llm associate with that i.e  100, 256, or 768. We are using a GoogleAIEmbeddingModel to generate embeddings for chunks. 
