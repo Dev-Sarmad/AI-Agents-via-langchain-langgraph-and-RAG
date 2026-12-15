@@ -5,13 +5,18 @@ import cors from "cors";
 import express from "express";
 import multer from "multer";
 import { TaskType } from "@google/generative-ai";
-import { AIMessage, HumanMessage, SystemMessage } from "@langchain/core/messages";
+import {
+  AIMessage,
+  HumanMessage,
+  SystemMessage,
+} from "@langchain/core/messages";
 import { GoogleGenerativeAIEmbeddings } from "@langchain/google-genai";
 import { ChatGroq } from "@langchain/groq";
 import { MongoDBAtlasVectorSearch } from "@langchain/mongodb";
 import { RecursiveCharacterTextSplitter } from "@langchain/textsplitters";
 import { MongoClient } from "mongodb";
 import { PDFParse } from "pdf-parse";
+import { validatePrompt } from "./guardrails/inputGuard.js";
 
 const PORT = Number(process.env.PORT) || 5000;
 const INDEX_NAME = "rag_index";
@@ -100,9 +105,13 @@ async function listDocuments(col) {
       {
         $group: {
           _id: { $ifNull: ["$metadata.documentId", "__legacy__"] },
-          filename: { $first: { $ifNull: ["$metadata.source", "Legacy Document"] } },
+          filename: {
+            $first: { $ifNull: ["$metadata.source", "Legacy Document"] },
+          },
           chunkCount: { $sum: 1 },
-          totalPages: { $max: { $ifNull: ["$metadata.totalPages", "$metadata.page"] } },
+          totalPages: {
+            $max: { $ifNull: ["$metadata.totalPages", "$metadata.page"] },
+          },
           uploadedAt: { $max: "$metadata.uploadedAt" },
         },
       },
@@ -132,7 +141,10 @@ async function extractPages(buffer, filename) {
       ? result.pages
       : [{ num: 1, text: result.text || "" }];
     const pages = rawPages
-      .map((p, i) => ({ num: p.num ?? i + 1, text: String(p.text || "").trim() }))
+      .map((p, i) => ({
+        num: p.num ?? i + 1,
+        text: String(p.text || "").trim(),
+      }))
       .filter((p) => p.text.length > 0);
     return { pages, totalPages: result.total || pages.length };
   } finally {
@@ -192,7 +204,9 @@ app.post("/api/documents/upload", upload.single("file"), async (req, res) => {
       req.file.originalname,
     );
     if (!pages.length) {
-      return res.status(400).json({ error: "No extractable text found in file." });
+      return res
+        .status(400)
+        .json({ error: "No extractable text found in file." });
     }
 
     const documentId = crypto.randomUUID();
@@ -204,15 +218,18 @@ app.post("/api/documents/upload", upload.single("file"), async (req, res) => {
 
     const docs = [];
     for (const page of pages) {
-      const pageDocs = await splitter.createDocuments([page.text], [
-        {
-          documentId,
-          source: req.file.originalname,
-          page: page.num,
-          totalPages,
-          uploadedAt,
-        },
-      ]);
+      const pageDocs = await splitter.createDocuments(
+        [page.text],
+        [
+          {
+            documentId,
+            source: req.file.originalname,
+            page: page.num,
+            totalPages,
+            uploadedAt,
+          },
+        ],
+      );
       docs.push(...pageDocs);
     }
 
@@ -241,7 +258,9 @@ app.post("/api/documents/upload", upload.single("file"), async (req, res) => {
       },
     });
   } catch (error) {
-    res.status(500).json({ error: error.message || "Failed to index document." });
+    res
+      .status(500)
+      .json({ error: error.message || "Failed to index document." });
   }
 });
 
@@ -266,12 +285,22 @@ app.delete("/api/documents/:documentId", async (req, res) => {
 
 app.post("/ai", async (req, res) => {
   const { prompt, topK = 5, history = [], documentId } = req.body || {};
+  if (prompt.length > 2000) {
+    reject;
+  }
   if (typeof prompt !== "string" || !prompt.trim()) {
-    return res.status(400).json({ error: "A non-empty 'prompt' string is required." });
+    return res
+      .status(400)
+      .json({ error: "A non-empty 'prompt' string is required." });
   }
 
   const k = Math.min(Math.max(Number.parseInt(topK, 10) || 5, 1), 10);
-
+  const result = await validatePrompt(prompt);
+  if (!result.allowed) {
+    return res.status(400).json({
+      error: result.reason,
+    });
+  }
   try {
     const { vectorStore: store } = await getStore();
     const rawResults = await store.similaritySearchWithScore(
@@ -281,7 +310,10 @@ app.post("/ai", async (req, res) => {
 
     const results = documentId
       ? rawResults
-          .filter(([doc]) => (getDocMeta(doc).documentId || "__legacy__") === documentId)
+          .filter(
+            ([doc]) =>
+              (getDocMeta(doc).documentId || "__legacy__") === documentId,
+          )
           .slice(0, k)
       : rawResults.slice(0, k);
 
@@ -350,7 +382,9 @@ ${context}`,
     });
   } catch (error) {
     console.error("Chat error:", error);
-    res.status(500).json({ error: error.message || "Failed to process request." });
+    res
+      .status(500)
+      .json({ error: error.message || "Failed to process request." });
   }
 });
 
