@@ -5,11 +5,10 @@
   "main": "src/index.js",
   "type": "module",
   "scripts": {
-    "start": "node --watch src/index.js",
-    "server": "node --watch src/index.js",
-    "client": "npm --prefix client run dev",
-    "build": "npm --prefix client run build"
-  },
+  "dev": "node --watch src/index.js",
+  "start": "node src/index.js",
+  "build": "npm --prefix client install && npm --prefix client run build"
+},
   "keywords": [],
   "author": "",
   "license": "ISC",
