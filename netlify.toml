@@ -1,0 +1,7 @@
+[build]
+  base = "RAG/client"
+  command = "npm run build"
+  publish = "dist"
+
+[build.environment]
+  VITE_API_URL = "https://ai-agents-via-langchain-langgraph-and-rag.onrender.com"

@@ -26,7 +26,9 @@ const EMBEDDING_DIMENSIONS = 3072;
 const ALLOWED_EXTENSIONS = new Set([".pdf", ".txt", ".md"]);
 
 const app = express();
-app.use(cors());
+app.use(cors({
+  origin: "https://docsmind.netlify.app"
+}));
 app.use(express.json());
 
 const upload = multer({
