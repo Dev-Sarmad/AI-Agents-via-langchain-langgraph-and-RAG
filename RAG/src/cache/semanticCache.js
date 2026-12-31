@@ -166,3 +166,9 @@ export async function storeSemanticCache({
     console.warn("Semantic cache write failed:", err.message);
   }
 }
+
+export async function closeRedisCache() {
+  if (redisClient?.isOpen) {
+    await redisClient.quit().catch(() => {});
+  }
+}

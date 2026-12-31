@@ -1,6 +1,8 @@
 import "dotenv/config";
 import crypto from "node:crypto";
+import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import cors from "cors";
 import express from "express";
 import multer from "multer";
@@ -18,24 +20,56 @@ import { MongoClient } from "mongodb";
 import { PDFParse } from "pdf-parse";
 import { validatePrompt } from "./guardrails/inputGuard.js";
 import {
+  closeRedisCache,
   lookupSemanticCache,
   storeSemanticCache,
 } from "./cache/semanticCache.js";
 
 const PORT = Number(process.env.PORT) || 5000;
+const HOST = process.env.HOST || "0.0.0.0";
 const INDEX_NAME = "rag_index";
 const LLM_MODEL = "openai/gpt-oss-120b";
 const EMBEDDING_MODEL = "gemini-embedding-001";
 const EMBEDDING_DIMENSIONS = 3072;
 const ALLOWED_EXTENSIONS = new Set([".pdf", ".txt", ".md"]);
 
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const clientDistDir = path.resolve(__dirname, "../client/dist");
+const clientIndexHtml = path.join(clientDistDir, "index.html");
+const hasClientBuild = fs.existsSync(clientIndexHtml);
+
+const allowedOrigins = (
+  process.env.CORS_ORIGIN || "https://docsmind.netlify.app"
+)
+  .split(",")
+  .map((origin) => origin.trim())
+  .filter(Boolean);
+
 const app = express();
 app.use(
-  cors({
-    origin: "https://docsmind.netlify.app"
+  cors((req, callback) => {
+    const origin = req.headers.origin;
+    if (!origin) {
+      return callback(null, { origin: false });
+    }
+    if (allowedOrigins.includes("*") || allowedOrigins.includes(origin)) {
+      return callback(null, { origin: true });
+    }
+    try {
+      const requestHost = req.get("host");
+      if (requestHost && new URL(origin).host === requestHost) {
+        return callback(null, { origin: true });
+      }
+    } catch {
+      // Invalid Origin header
+    }
+    return callback(null, { origin: false });
   }),
 );
 app.use(express.json());
+if (hasClientBuild) {
+  app.use(express.static(clientDistDir));
+}
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -159,6 +193,10 @@ async function extractPages(buffer, filename) {
     await parser.destroy?.().catch(() => {});
   }
 }
+
+app.get("/healthz", (_req, res) => {
+  res.json({ ok: true, status: "up" });
+});
 
 app.get("/api/health", async (_req, res) => {
   try {
@@ -434,10 +472,40 @@ ${context}`,
   }
 });
 
+if (hasClientBuild) {
+  app.use((req, res, next) => {
+    if (
+      req.method !== "GET" ||
+      req.path.startsWith("/api") ||
+      req.path === "/ai" ||
+      req.path.startsWith("/ai/") ||
+      req.path === "/healthz"
+    ) {
+      return next();
+    }
+    res.sendFile(clientIndexHtml);
+  });
+}
+
 app.use((err, _req, res, _next) => {
   res.status(400).json({ error: err?.message || "Bad request." });
 });
 
-app.listen(PORT, () => {
-  console.log(`Server is running on http://localhost:${PORT}`);
+const displayHost = HOST === "0.0.0.0" || HOST === "::" ? "localhost" : HOST;
+const server = app.listen(PORT, HOST, () => {
+  console.log(
+    `Server is running on http://${displayHost}:${PORT} (listening on ${HOST}:${PORT})`,
+  );
 });
+
+async function shutdown(signal) {
+  console.log(`Received ${signal}, shutting down gracefully...`);
+  server.close(async () => {
+    await Promise.allSettled([client.close(), closeRedisCache()]);
+    process.exit(0);
+  });
+  setTimeout(() => process.exit(1), 10000).unref();
+}
+
+process.on("SIGTERM", () => void shutdown("SIGTERM"));
+process.on("SIGINT", () => void shutdown("SIGINT"));
