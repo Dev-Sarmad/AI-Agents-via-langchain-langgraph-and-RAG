@@ -17,6 +17,10 @@ import { RecursiveCharacterTextSplitter } from "@langchain/textsplitters";
 import { MongoClient } from "mongodb";
 import { PDFParse } from "pdf-parse";
 import { validatePrompt } from "./guardrails/inputGuard.js";
+import {
+  lookupSemanticCache,
+  storeSemanticCache,
+} from "./cache/semanticCache.js";
 
 const PORT = Number(process.env.PORT) || 5000;
 const INDEX_NAME = "rag_index";
@@ -26,9 +30,11 @@ const EMBEDDING_DIMENSIONS = 3072;
 const ALLOWED_EXTENSIONS = new Set([".pdf", ".txt", ".md"]);
 
 const app = express();
-app.use(cors({
-  origin: "https://docsmind.netlify.app"
-}));
+app.use(
+  cors({
+    origin: "https://docsmind.netlify.app"
+  }),
+);
 app.use(express.json());
 
 const upload = multer({
@@ -287,26 +293,62 @@ app.delete("/api/documents/:documentId", async (req, res) => {
 
 app.post("/ai", async (req, res) => {
   const { prompt, topK = 5, history = [], documentId } = req.body || {};
-  if (prompt.length > 2000) {
-    reject;
-  }
   if (typeof prompt !== "string" || !prompt.trim()) {
     return res
       .status(400)
       .json({ error: "A non-empty 'prompt' string is required." });
   }
 
+  const cleanPrompt = prompt.trim();
+  if (cleanPrompt.length > 2000) {
+    return res
+      .status(400)
+      .json({ error: "Prompt must be 2000 characters or fewer." });
+  }
+
   const k = Math.min(Math.max(Number.parseInt(topK, 10) || 5, 1), 10);
-  const result = await validatePrompt(prompt);
+  const result = await validatePrompt(cleanPrompt);
   if (!result.allowed) {
     return res.status(400).json({
       error: result.reason,
     });
   }
+
+  const chatHistory = Array.isArray(history)
+    ? history
+        .slice(-6)
+        .filter((m) => m && typeof m.content === "string" && m.content.trim())
+        .map((m) =>
+          m.role === "user"
+            ? new HumanMessage(m.content.trim())
+            : new AIMessage(m.content.trim()),
+        )
+    : [];
+
+  const isCacheable = chatHistory.length === 0;
+
   try {
+    const queryVector = await queryEmbeddings.embedQuery(cleanPrompt);
+
+    if (isCacheable) {
+      const cached = await lookupSemanticCache(queryVector, {
+        documentId,
+        topK: k,
+      });
+      if (cached) {
+        return res.json({
+          ai: cached.ai,
+          sources: cached.sources,
+          retrievedCount: cached.sources.length,
+          cached: true,
+          similarity: cached.similarity,
+        });
+      }
+    }
+
     const { vectorStore: store } = await getStore();
-    const rawResults = await store.similaritySearchWithScore(
-      prompt.trim(),
+    const rawResults = await store.similaritySearchVectorWithScore(
+      queryVector,
       documentId ? Math.min(k * 4, 25) : k,
     );
 
@@ -324,6 +366,7 @@ app.post("/ai", async (req, res) => {
         ai: "I don't have enough information in the provided documents.",
         sources: [],
         retrievedCount: 0,
+        cached: false,
       });
     }
 
@@ -346,17 +389,6 @@ app.post("/ai", async (req, res) => {
       )
       .join("\n\n--------------------\n\n");
 
-    const chatHistory = Array.isArray(history)
-      ? history
-          .slice(-6)
-          .filter((m) => m && typeof m.content === "string" && m.content.trim())
-          .map((m) =>
-            m.role === "user"
-              ? new HumanMessage(m.content.trim())
-              : new AIMessage(m.content.trim()),
-          )
-      : [];
-
     const response = await llm.invoke([
       new SystemMessage(
         `You are a Retrieval-Augmented Generation (RAG) assistant.
@@ -374,13 +406,25 @@ Context:
 ${context}`,
       ),
       ...chatHistory,
-      new HumanMessage(prompt.trim()),
+      new HumanMessage(cleanPrompt),
     ]);
+
+    if (isCacheable) {
+      await storeSemanticCache({
+        prompt: cleanPrompt,
+        queryVector,
+        documentId,
+        topK: k,
+        ai: response.content,
+        sources,
+      });
+    }
 
     res.json({
       ai: response.content,
       sources,
       retrievedCount: sources.length,
+      cached: false,
     });
   } catch (error) {
     console.error("Chat error:", error);
